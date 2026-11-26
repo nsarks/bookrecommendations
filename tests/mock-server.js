@@ -17,7 +17,10 @@ const be = makeBackend({
     ['Piranesi', 'Susanna Clarke', '', '', 'TBR', d('2026-11-10'), d('2026-11-10'), '']
   ],
   Nick: [HEADERS],
-  Meta: [['User', 'LastChat'], ['Sophie', d('2026-11-01')], ['Nick', d('2026-11-01')]]
+  Meta: [['User', 'LastChat'], ['Sophie', d('2026-11-01')], ['Nick', d('2026-11-01')]],
+  'Recent Releases': [['Title', 'Author', 'Published', 'Genres', 'Blurb', 'ISBN', 'Source', 'Link', 'Reviewed', 'Added'],
+    ['The Glass Orchard', 'Mara Quill', '2026-08-28', 'Horror & gothic', 'A made-up sample book.', '', 'Guardian review',
+      'https://www.theguardian.com/books', d('2026-09-03'), d('2026-09-03')]]
 }, { PASSCODE: 'test', GEMINI_API_KEY: 'fake' }, (body) => {
   // A pretend librarian. Set GEMINI=429 to simulate the free-tier limit.
   if (process.env.GEMINI) return Number(process.env.GEMINI);
@@ -28,7 +31,9 @@ const be = makeBackend({
     recommendations: [
       { title: 'My Cousin Rachel', author: 'Daphne du Maurier', type: 'Safe Bet', pitch: 'Since Rebecca was a ten for you, this is the natural next step: the same creeping unease and a narrator you can never quite trust.' },
       { title: 'The Starless Sea', author: 'Erin Morgenstern', type: 'Safe Bet', pitch: 'More of that dreamy, lantern-lit atmosphere you loved in The Night Circus, with stories folded inside stories.' },
-      { title: 'Never Let Me Go', author: 'Kazuo Ishiguro', type: 'Wildcard', pitch: 'Quieter and more literary than your usual picks, but its slow-dawning secret will hook you just as surely as a twisty mystery.' }
+      { title: 'Never Let Me Go', author: 'Kazuo Ishiguro', type: 'Wildcard', pitch: 'Quieter and more literary than your usual picks, but its slow-dawning secret will hook you just as surely as a twisty mystery.' },
+      { title: 'The Glass Orchard', author: 'Mara Quill', type: 'New Release', pitch: 'A made-up sample: a brand-new gothic debut with a walled garden that feels every bit as alive as Manderley.',
+        releaseId: 1 }
     ],
     closing: "I've picked these because I know you loved the atmosphere in Rebecca and The Night Circus, and I've steered clear of anything slow and sprawling since I saw you didn't get on with Middlemarch.",
     missingAuthors: []

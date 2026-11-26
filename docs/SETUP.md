@@ -123,7 +123,7 @@ On your phone, pull down to refresh, open **Recommend**, optionally type a steer
 **Optional:** `testRecommend` in the `Librarian` file runs a full recommendation for Sophie and logs it. Note that it counts as a chat (it updates the last-chat time).
 
 ### 6e. OpenRouter as the main librarian (free models, no card)
-Gemini's free Flash models were overloaded, Mistral's API now needs a paid plan, and Groq refused access ("Access denied. Please check your network settings."). So the librarian asks **OpenRouter's free models** first (a free Mistral model, then a free Llama 70B) and uses Gemini as the backup.
+Gemini's free Flash models were overloaded and at times refused access, and Mistral's API now needs a paid plan. So the librarian asks **OpenRouter's free models** first (a free Mistral model, then a free Llama 70B), then **Groq** if you've added a key, and uses Gemini as the last backup.
 1. Go to **openrouter.ai** and sign in (e.g. with Google). Don't add credits or a card.
 2. Optional but recommended: **Settings → Privacy**. Free models may only be available if you allow providers that can log or train on prompts; leave the defaults unless testOpenRouter says no free models are allowed.
 3. **Keys → Create Key**, name it `reading-library`, leave the credit limit empty, copy the key (shown once).
@@ -135,7 +135,8 @@ Gemini's free Flash models were overloaded, Mistral's API now needs a paid plan,
 Optional settings (Script Properties):
 - `OPENROUTER_MODEL`: a free model from the testOpenRouter list (ends in `:free`) to try first.
 - `LLM_ORDER`: default `mistral,openrouter,groq,gemini`; services without a key are skipped.
-- `MISTRAL_API_KEY` / `GROQ_API_KEY` still work if you ever get them.
+- `GROQ_API_KEY`: Groq's free tier works from Apps Script. With a key it's tried after OpenRouter (default model `openai/gpt-oss-120b`; set `GROQ_MODEL` to change it). Run **testGroq** to check it.
+- `MISTRAL_API_KEY` still works if you ever get one.
 
 Free OpenRouter models have a small daily allowance (plenty for two people) and the list of free models changes from time to time. If the preferred ones disappear, run testOpenRouter and set `OPENROUTER_MODEL` to one from the list.
 
@@ -159,3 +160,54 @@ When I change the app, it updates itself the next time it's opened with a connec
 - **"So sorry…trouble reaching your library"**: no connection, or the backend isn't reachable. Try again with signal.
 - **Wrong passcode**: tap ⚙︎ at the top and re-enter it.
 - **To remove the app**: long-press the icon → **Uninstall** (your books are safe in the Sheet).
+
+## Stage 8: Newer books (Recent Releases)
+
+The language models only know books up to about the end of 2023 (Groq's gpt-oss-120b goes to mid-2024). This stage adds a **Recent Releases** tab to the Sheet, filled with real, checked books published since January 2024, and a fourth **New Release** pick to every recommendation.
+
+Where the books come from:
+- **The Guardian's book reviews**, month by month (a UK source, so mostly books published here). Round-ups and children's books are skipped, and at most 60 books are kept per month.
+- **New books by authors either of you scored 8 or more**, checked once a month.
+
+Every book is looked up in **Google Books (UK)** before it goes in the tab. If Google Books can't find that title by that author it's left out, and so is anything first published before 2024 (such as a reissued classic). The librarian picks its New Release only from the tab, and the app shows the tab's own title and author, so it can't invent one.
+
+Once a month the librarian also works out each of your **taste profiles** (the genres you love and the ones to avoid). These are used to choose which 30 recent books it sees each time you ask.
+
+### 8a. Get a Guardian key (free)
+1. Go to **https://open-platform.theguardian.com/access/** and choose the free **developer key**.
+2. Fill in the form (e.g. "Personal, non-commercial reading app for two people"). The key arrives by email.
+
+### 8b. Get a Google Books key (free, no billing)
+1. Go to **https://console.cloud.google.com/** and pick a project. The one Google AI Studio made for your Gemini key is fine.
+2. **APIs & Services → Library**, search for **Books API** → **Enable**.
+3. **APIs & Services → Credentials → Create credentials → API key**. Copy it.
+4. Recommended: click the new key → **API restrictions → Restrict key → Books API** → Save.
+
+### 8c. Add the keys and the code
+1. Apps Script → ⚙️ **Project Settings → Script Properties**: add `GUARDIAN_API_KEY` and `GOOGLE_BOOKS_API_KEY`. Save.
+2. **+ → Script**, name it `Releases`, paste in [`apps-script/Releases.gs`](../apps-script/Releases.gs).
+3. Paste the latest [`apps-script/Librarian.gs`](../apps-script/Librarian.gs) over your `Librarian` file. Save.
+
+### 8d. Check the keys
+Open `Releases`, choose **testRecentReleases**, **Run**. The log shows how many Guardian book reviews there were last month and checks the first 8 against Google Books (found, or "would be left out"). Nothing is saved.
+
+### 8e. Start collecting
+1. Choose **setupRecentReleases**, **Run**. Approve the new permission: it asks to run while you're away, which is what the timers need.
+2. It creates the **Recent Releases** tab and two timers: one **hourly**, which collects the backlog since January 2024, and one on the **2nd of each month**, which adds the month just gone.
+3. The backlog takes **2–4 days**, because Google Books allows about 1,000 free lookups a day. You can watch the tab fill up. Once it's done, the hourly timer removes itself.
+4. To see progress or errors: **Executions** (left sidebar) shows each run's log.
+
+### 8f. Redeploy
+**Deploy → Manage deployments → ✏️ → Version: New version → Deploy.** Then pull down to refresh the app.
+
+You'll now get a fourth card, **New Release**, with when it was published and a link to the Guardian review. Recent books can also turn up as Safe Bets or Wildcards. Until the tab has books in it, the librarian works exactly as before, with three picks.
+
+Optional settings (Script Properties):
+- `RELEASES_SINCE`: the first month to collect, default `2024-01`.
+- `RELEASES_PER_MONTH`: the most reviewed books kept per month, default `60`.
+- `RELEASES_SHORTLIST`: how many recent books the librarian sees each time, default `30`.
+
+Good to know:
+- **Deleting a row** from the tab is fine. Reviewed books won't come back, though a book by a loved author might be added again next month.
+- **Taste profiles** are kept in Script Properties as `TASTE_Sophie` and `TASTE_Nick`. To rebuild them now, delete `RELEASES_EXTRAS` and run **updateRecentReleases**.
+- **To start again from scratch:** delete the tab and the `RELEASES_NEXT` and `RELEASES_EXTRAS` properties, then run **setupRecentReleases**.

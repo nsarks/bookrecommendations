@@ -409,7 +409,8 @@ function toast(text) {
 // ---------- recommend ----------
 const R = { busy: false, timer: null, recs: [] };
 const THINKING = ['Browsing the shelves…', 'Having a look at what you’ve been reading…',
-  'Pulling a few favourites off the shelf…', 'Weighing up a wildcard…', 'Nearly there, just wrapping them up…'];
+  'Pulling a few favourites off the shelf…', 'Weighing up a wildcard…', 'Checking the new arrivals table…',
+  'Nearly there, just wrapping them up…'];
 
 async function askLibrarian(e) {
   e.preventDefault();
@@ -464,10 +465,11 @@ function renderReply(saved) {
   $('rec-reply').innerHTML =
     (intro ? `<div class="card">${intro}</div>` : '') +
     R.recs.map((x, i) => `
-      <div class="rec ${x.type === 'Wildcard' ? 'Wildcard' : 'Safe'}">
+      <div class="rec ${x.type === 'Wildcard' ? 'Wildcard' : x.type === 'New Release' ? 'New' : 'Safe'}">
         <span class="kind">${esc(x.type)}</span>
         <h3>${esc(x.title)}</h3>
         <p class="by">${esc(x.author)}</p>
+        ${releaseLine(x.release)}
         <p>${esc(x.pitch)}</p>
         <button type="button" data-i="${i}">Add to TBR</button>
         <p class="err" hidden></p>
@@ -476,6 +478,16 @@ function renderReply(saved) {
     `<p class="asked">Asked ${esc(fmtDate(saved.at))}${saved.steer ? ' · “' + esc(saved.steer) + '”' : ''}</p>`;
   $('rec-reply').hidden = false;
   refreshRecButtons();
+}
+
+// "Published March 2025 · Guardian review" for books from the Recent Releases tab.
+function releaseLine(rel) {
+  if (!rel) return '';
+  const when = rel.published ? 'Published ' + esc(rel.published) : 'Recent release';
+  const link = /^https:\/\//.test(rel.link || '')
+    ? ` · <a href="${esc(rel.link)}" target="_blank" rel="noopener">${/theguardian\.com/.test(rel.link) ? 'Guardian review' : 'More about it'}</a>`
+    : '';
+  return `<p class="rel">${when}${link}</p>`;
 }
 
 function refreshRecButtons() {

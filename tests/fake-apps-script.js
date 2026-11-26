@@ -1,5 +1,5 @@
-// Loads the real Apps Script code (Cleaning.gs + Api.gs) with pretend Google services,
-// so it can be tested on a laptop. Used by api.test.js and mock-server.js.
+// Loads the real Apps Script code (Cleaning, Api, Librarian, Releases) with pretend
+// Google services, so it can be tested on a laptop. Used by the tests and mock-server.js.
 const fs = require('fs');
 const path = require('path');
 
@@ -27,19 +27,44 @@ function fakeSheet(name, rows) {
 
 // gemini/groq/mistral(requestBody, model) return the object the
 // librarian would reply with, or a number to simulate an HTTP error.
-function makeBackend(tabs, props, gemini, groq, mistral, openrouter) {
+// web.guardian(url) / web.books(url) do the same for the Guardian and Google Books.
+function makeBackend(tabs, props, gemini, groq, mistral, openrouter, web) {
+  web = web || {};
   const sheets = {};
   Object.keys(tabs).forEach((n) => { sheets[n] = fakeSheet(n, tabs[n]); });
   const cache = {};
   const env = {
-    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k], setProperty: (k, v) => { props[k] = String(v); } }) },
     CacheService: { getScriptCache: () => ({ get: (k) => cache[k], put: (k, v) => { cache[k] = v; }, remove: (k) => delete cache[k] }) },
-    LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
-    SpreadsheetApp: { getActiveSpreadsheet: () => ({ getSheetByName: (n) => sheets[n] }) },
+    LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }),
+      getDocumentLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+    SpreadsheetApp: { getActiveSpreadsheet: () => ({
+      getSheetByName: (n) => sheets[n],
+      insertSheet: (n) => { sheets[n] = fakeSheet(n, [[]]); return sheets[n]; }
+    }) },
+    ScriptApp: {
+      getProjectTriggers: () => triggers.slice(),
+      deleteTrigger: (t) => triggers.splice(triggers.indexOf(t), 1),
+      newTrigger: (fn) => {
+        const t = { getHandlerFunction: () => fn, schedule: [] };
+        const b = { timeBased: () => b, onMonthDay: (d) => { t.schedule.push('day ' + d); return b; },
+          atHour: () => b, everyHours: (h) => { t.schedule.push('every ' + h + 'h'); return b; },
+          create: () => { triggers.push(t); return t; } };
+        return b;
+      }
+    },
     ContentService: {}, Logger: { log() {} }, console: { log() {} },
     Utilities: { formatDate: (d) => d.toDateString(), sleep() {} },
     UrlFetchApp: {
       fetch: (url, opts) => {
+        const site = url.startsWith('https://content.guardianapis.com/') ? 'guardian'
+          : url.startsWith('https://www.googleapis.com/books/') ? 'books' : null;
+        if (site) {
+          calls.push({ provider: site, url });
+          const out = web[site] ? web[site](decodeURIComponent(url)) : 500;
+          if (typeof out === 'number') return { getResponseCode: () => out, getContentText: () => '' };
+          return { getResponseCode: () => 200, getContentText: () => JSON.stringify(out) };
+        }
         const chat = url.includes('api.groq.com') ? ['groq', groq] : url.includes('api.mistral.ai') ? ['mistral', mistral]
           : url.includes('openrouter.ai') ? ['openrouter', openrouter] : null;
         if (chat) {
@@ -63,10 +88,14 @@ function makeBackend(tabs, props, gemini, groq, mistral, openrouter) {
     }
   };
   const calls = [];
+  const triggers = [];
   const dir = path.join(__dirname, '../apps-script');
-  const src = ['Cleaning.gs', 'Api.gs', 'Librarian.gs'].map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n');
-  const api = new Function(...Object.keys(env), 'module', src + '\nreturn { handle_: handle_ };')(...Object.values(env), undefined);
-  return { handle: api.handle_, sheets, calls };
+  const src = ['Cleaning.gs', 'Api.gs', 'Librarian.gs', 'Releases.gs'].map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n');
+  const exposed = ['handle_', 'parseGuardianReview_', 'genresOf_', 'updateRecentReleases_', 'releaseShortlist_',
+    'readReleases_', 'setupRecentReleases', 'releasesBackfillTick', 'monthLabel_'];
+  const api = new Function(...Object.keys(env), 'module',
+    src + '\nreturn {' + exposed.map((n) => n + ': ' + n).join(', ') + '};')(...Object.values(env), undefined);
+  return { handle: api.handle_, fns: api, sheets, calls, props, triggers };
 }
 
 const HEADERS = ['Title', 'Author', 'Rating', 'Commentary', 'Status', 'Added', 'Updated', 'Needs attention'];

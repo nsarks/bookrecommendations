@@ -194,6 +194,10 @@ textarea { resize: vertical; min-height: 110px; }
 .rec.Wildcard { border-top-color: var(--gold); }
 .rec .kind { font-size: .78rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--green); }
 .rec.Wildcard .kind { color: #8a5a12; }
+.rec.New { border-top-color: var(--spine); }
+.rec.New .kind { color: var(--spine); }
+.rec p.rel { font-size: .9rem; color: var(--muted); margin: -4px 0 10px; }
+.rec .rel a { color: var(--green); font-weight: 600; }
 .rec h3 { font-size: 1.25rem; margin: 4px 0 0; }
 .rec .by { color: var(--muted); margin: 0 0 8px; }
 .rec p { margin: 0 0 12px; }

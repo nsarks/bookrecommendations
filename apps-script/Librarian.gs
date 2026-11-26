@@ -5,11 +5,15 @@
  * Script Properties (at least one key is needed):
  *   OPENROUTER_API_KEY from openrouter.ai (free models, no card)  <- main librarian
  *   GEMINI_API_KEY  from aistudio.google.com (backup)
- *   MISTRAL_API_KEY / GROQ_API_KEY  supported if you have them (Groq blocks Apps Script)
+ *   GROQ_API_KEY    Groq (free tier); MISTRAL_API_KEY also supported if you have one
  *   OPENROUTER_MODEL / GEMINI_MODEL / ...  optional; run testOpenRouter() or
  *                   testGemini() to see what's available
  *   LLM_ORDER       optional; default "mistral,openrouter,groq,gemini" (services without a key are skipped)
  * At most 3 requests are made per question.
+ *
+ * Newer books: a shortlist from the "Recent Releases" tab (see Releases.gs) is
+ * added to the prompt, and the librarian adds a fourth "New Release" pick from
+ * it. Without the tab it works as before, with three picks.
  */
 var DEFAULT_MODEL = 'gemini-flash-latest';
 // Gemini models tried after your chosen GEMINI_MODEL if it is busy or unavailable.
@@ -36,11 +40,19 @@ function recommend_(user, steer) {
   var owned = {};
   books.forEach(function (b) { owned[normKey(b.title)] = true; });
 
-  // One request only. Gemini suggests 5 candidates; we show the best 2 Safe Bets
-  // and best Wildcard that aren't already in the library.
-  var reply = callLLM_(librarianSystem_(user),
-    librarianMessage_(user, steer, books, fresh, noAuthor, lastChat), librarianSchema_());
-  reply.recommendations = pickThree_(reply.recommendations || [], owned);
+  // Recent releases are optional: if the tab is missing or unreadable we carry on without them.
+  var releases = [];
+  try {
+    releases = releaseShortlist_(user, books, steer, Number(prop_('RELEASES_SHORTLIST')) || 30);
+  } catch (e) {
+    console.log('Recent releases skipped: ' + e.message);
+  }
+
+  // One request only. The model suggests 5 candidates (7 with recent releases); we show
+  // the best 2 Safe Bets, the best Wildcard and the best New Release not already in the library.
+  var reply = callLLM_(librarianSystem_(user, releases.length > 0),
+    librarianMessage_(user, steer, books, fresh, noAuthor, lastChat, releases), librarianSchema_(releases.length > 0));
+  reply.recommendations = pickRecs_(reply.recommendations || [], owned, releases);
 
   withLock_(function () {
     fillAuthors_(sheet, reply.missingAuthors || [], noAuthor);
@@ -60,24 +72,55 @@ function recommend_(user, steer) {
   };
 }
 
-function pickThree_(candidates, owned) {
+/**
+ * Up to 2 Safe Bets and a Wildcard (topped up to 3 from the spares), plus one
+ * New Release. Never invents books: a pick from the recent releases list takes
+ * its title and author from the list itself, and a New Release that isn't on
+ * the list is dropped.
+ */
+function pickRecs_(candidates, owned, releases) {
+  releases = releases || [];
+  var byTitle = {};
+  releases.forEach(function (r) { byTitle[normKey(r.title)] = r; });
   var seen = {};
-  var fresh = candidates.filter(function (r) {
-    var k = normKey(r.title);
-    if (!k || owned[k] || seen[k]) return false;
+  var fresh = [];
+  candidates.forEach(function (c) {
+    var id = Number(c.releaseId) || 0;
+    var listed = id >= 1 && id <= releases.length ? releases[id - 1] : null;
+    var rel = byTitle[normKey(c.title)] || (listed && sameTitle_(listed.title, c.title) ? listed : null);
+    var isNew = c.type === 'New Release';
+    if (isNew && !rel) return;
+    var rec = { title: c.title, author: c.author, type: isNew ? 'New Release' : (c.type === 'Wildcard' ? 'Wildcard' : 'Safe Bet'), pitch: c.pitch };
+    if (rel) {
+      rec.title = rel.title;
+      rec.author = rel.author;
+      rec.release = { published: monthLabel_(rel.published), link: /^https:\/\//.test(rel.link) ? rel.link : '', source: rel.source };
+    }
+    var k = normKey(rec.title);
+    if (!k || owned[k] || seen[k]) return;
     seen[k] = true;
-    return true;
+    fresh.push(rec);
   });
-  var safe = fresh.filter(function (r) { return r.type !== 'Wildcard'; }).slice(0, 2);
-  var wild = fresh.filter(function (r) { return r.type === 'Wildcard'; }).slice(0, 1);
+  var main = fresh.filter(function (r) { return r.type !== 'New Release'; });
+  var safe = main.filter(function (r) { return r.type === 'Safe Bet'; }).slice(0, 2);
+  var wild = main.filter(function (r) { return r.type === 'Wildcard'; }).slice(0, 1);
   var picked = safe.concat(wild);
-  fresh.forEach(function (r) { if (picked.length < 3 && picked.indexOf(r) === -1) picked.push(r); });
+  main.forEach(function (r) { if (picked.length < 3 && picked.indexOf(r) === -1) picked.push(r); });
+  var newPick = fresh.filter(function (r) { return r.type === 'New Release'; })[0];
+  if (newPick) picked.push(newPick);
   return picked;
+}
+
+/** Same title, allowing for a dropped "The" or subtitle. */
+function sameTitle_(a, b) {
+  var key = function (s) { return normKey(String(s || '').split(':')[0].replace(/^(the|a|an)\s+/i, '')); };
+  return key(a) !== '' && key(a) === key(b);
 }
 
 // ---------- prompt ----------
 
-function librarianSystem_(name) {
+function librarianSystem_(name, withReleases) {
+  if (withReleases) return librarianSystemWithReleases_(name);
   return [
     'You are ' + name + '\'s personal librarian and friend, with the warm, welcoming and knowledgeable manner of a seasoned Waterstones bookseller: familiar, enthusiastic and very well read. Always write in British English (favourite, characterisation, summarise).',
     '',
@@ -102,11 +145,36 @@ function librarianSystem_(name) {
   ].join('\n');
 }
 
-function librarianMessage_(name, steer, books, fresh, noAuthor, lastChat) {
-  var line = function (b) {
-    return [b.title, b.author || '?', b.status, b.rating ? b.rating + '/10' : '-', b.commentary || '']
-      .join(' | ').replace(/\s+/g, ' ');
+
+/** The same librarian, with a fourth "New Release" pick from the recent releases list. */
+function librarianSystemWithReleases_(name) {
+  var lines = librarianSystem_(name, false).split('\n');
+  var since = monthLabel_(sinceMonth_());
+  var swap = function (from, to) {
+    var i = lines.findIndex(function (l) { return l.indexOf(from) === 0; });
+    if (i === -1) throw new Error('Librarian prompt has changed: "' + from + '" not found.');
+    lines[i] = to;
   };
+  swap('TASK:', 'TASK: ' + name + ' will be shown 4 books: two "Safe Bet" picks that sit right in their sweet spot, based on their highest-rated books; one "Wildcard": something a bit different that a bookseller friend thinks ' + name + ' is ready for (say why it departs from their usual taste but will still appeal); and one "New Release": the best fit for ' + name + ' from the RECENT RELEASES list.');
+  swap('To allow for spares,', 'To allow for spares, give 7 candidates in order of preference: 3 Safe Bets first, then 2 Wildcards, then 2 New Releases.');
+  var rules = [
+    '',
+    'RECENT RELEASES: you are also given a numbered list of real books published since ' + since + ', checked against Google Books. Most are newer than your own knowledge, so judge them only from the author, genres and blurb given, and never make up details about them.',
+    '- New Release picks MUST come from this list. Safe Bets and Wildcards may come from the list too, or from your own knowledge.',
+    '- For every candidate give releaseId: its number in the RECENT RELEASES list, or 0 if it is not from the list. Copy the title and author exactly as listed.'
+  ];
+  var at = lines.findIndex(function (l) { return l.indexOf('Never recommend a book') === 0; });
+  lines.splice(at + 1, 0, rules.join('\n'));
+  swap('- recommendations:', '- recommendations: title, author, type ("Safe Bet", "Wildcard" or "New Release"), releaseId and pitch (2-4 sentences, specific, linking to books in their library).');
+  return lines.join('\n');
+}
+
+function bookLine_(b) {
+  return [b.title, b.author || '?', b.status, b.rating ? b.rating + '/10' : '-', b.commentary || '']
+    .join(' | ').replace(/\s+/g, ' ');
+}
+
+function librarianMessage_(name, steer, books, fresh, noAuthor, lastChat, releases) {
   var parts = [
     'Reader: ' + name,
     'Today: ' + Utilities.formatDate(new Date(), 'Europe/London', 'd MMMM yyyy'),
@@ -125,29 +193,40 @@ function librarianMessage_(name, steer, books, fresh, noAuthor, lastChat) {
     parts.push('');
   }
   parts.push('LIBRARY (' + books.length + ' books) - Title | Author | Status | Score | Commentary');
-  books.forEach(function (b) { parts.push(line(b)); });
+  books.forEach(function (b) { parts.push(bookLine_(b)); });
+  if (releases && releases.length) {
+    parts.push('');
+    parts.push('RECENT RELEASES (published since ' + monthLabel_(sinceMonth_()) + ', checked) - No. | Title | Author | Published | Genres | About');
+    releases.forEach(function (r, i) {
+      parts.push((i + 1) + '. ' + [r.title, r.author, monthLabel_(r.published) || '?', r.genres.join(', ') || '?', r.blurb || '']
+        .join(' | ').replace(/\s+/g, ' '));
+    });
+  }
   return parts.join('\n');
 }
 
-function librarianSchema_() {
+function librarianSchema_(withReleases) {
+  var rec = {
+    type: 'OBJECT',
+    properties: {
+      title: { type: 'STRING' },
+      author: { type: 'STRING' },
+      type: { type: 'STRING', enum: ['Safe Bet', 'Wildcard'] },
+      pitch: { type: 'STRING' }
+    },
+    required: ['title', 'author', 'type', 'pitch']
+  };
+  if (withReleases) {
+    rec.properties = { title: rec.properties.title, author: rec.properties.author,
+      type: { type: 'STRING', enum: ['Safe Bet', 'Wildcard', 'New Release'] }, releaseId: { type: 'INTEGER' }, pitch: rec.properties.pitch };
+    rec.required = ['title', 'author', 'type', 'releaseId', 'pitch'];
+  }
   return {
     type: 'OBJECT',
     properties: {
       greeting: { type: 'STRING' },
       newBooksComment: { type: 'STRING' },
-      recommendations: {
-        type: 'ARRAY',
-        items: {
-          type: 'OBJECT',
-          properties: {
-            title: { type: 'STRING' },
-            author: { type: 'STRING' },
-            type: { type: 'STRING', enum: ['Safe Bet', 'Wildcard'] },
-            pitch: { type: 'STRING' }
-          },
-          required: ['title', 'author', 'type', 'pitch']
-        }
-      },
+      recommendations: { type: 'ARRAY', items: rec },
       closing: { type: 'STRING' },
       missingAuthors: {
         type: 'ARRAY',
@@ -324,6 +403,7 @@ function shapeOf_(schema) {
     return o;
   }
   if (schema.type === 'ARRAY') return [shapeOf_(schema.items)];
+  if (schema.type === 'INTEGER') return 0;
   return schema.enum ? schema.enum.join(' | ') : 'text';
 }
 
